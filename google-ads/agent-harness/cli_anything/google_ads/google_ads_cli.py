@@ -126,8 +126,8 @@ def auth():
 
 
 @auth.command("configure")
-@click.option("--developer-token", default="", prompt="Developer token (blank if none)",
-              hide_input=True)
+@click.option("--developer-token", default="", hidden=True,
+              help="Legacy: sunset 2026-09-09, ignored by the API.")
 @click.option("--client-id", prompt=True)
 @click.option("--client-secret", prompt=True, hide_input=True)
 @click.option("--refresh-token", prompt=True, hide_input=True)
@@ -156,8 +156,8 @@ def auth_configure(ctx, developer_token, client_id, client_secret, refresh_token
               help="client_secret_*.json downloaded for your Desktop OAuth client.")
 @click.option("--client-id", default=None, help="Instead of --client-secrets.")
 @click.option("--client-secret", default=None, help="Instead of --client-secrets.")
-@click.option("--developer-token", default=None,
-              help="Saved with the login (asked for if none is configured).")
+@click.option("--developer-token", default=None, hidden=True,
+              help="Legacy: sunset 2026-09-09, ignored by the API.")
 @click.option("--login-hint", default=None, help="Pre-select this Google account e-mail.")
 @click.option("--manual", is_flag=True, help="Headless: print URL, paste the redirect back.")
 @click.option("--port", type=int, default=0, help="Loopback port (0 = any free port).")
@@ -177,9 +177,6 @@ def auth_login(ctx, client_secrets, client_id, client_secret, developer_token, l
         raise ValueError("need an OAuth Desktop client: --client-secrets client_secret.json "
                          "(Google Cloud → APIs & Services → Credentials → Desktop app)")
     developer_token = developer_token or cfg.get("developer_token")
-    if not developer_token and sys.stdin.isatty():
-        developer_token = click.prompt("Developer token if you have one (Enter to skip)", default="", hide_input=True,
-                                       show_default=False) or None
 
     say = (lambda m: click.echo(m, err=True))
     try:
@@ -209,9 +206,10 @@ def auth_login(ctx, client_secrets, client_id, client_secret, developer_token, l
         elif len(ids) > 1:
             result["next"] = "pick one: cli-anything-google-ads -c <id> account info"
     except (GoogleAdsError, GoogleAdsAuthError) as e:
-        result["warning"] = (f"signed in, but the API call failed: {e}. Check the access "
-                             "level (Test access only reaches test accounts) and, if the "
-                             "error asks for one, add --developer-token.")
+        result["warning"] = (f"signed in, but the API call failed: {e}. Check the Cloud "
+                             "project's Google Ads API access level: Test only reaches test "
+                             "accounts; apply for Explorer in Cloud Console → Google Ads API "
+                             "→ Overview.")
     result["saved"] = str(save_config(stored, ctx.config_path))
     out.emit(result)
 
@@ -251,7 +249,8 @@ def auth_status(ctx):
         missing += [k for k in ("client_id", "client_secret", "refresh_token") if not cfg.get(k)]
     res = {"ready": not missing, "missing": missing, "config": redact_config(cfg)}
     if not missing and not cfg.get("developer_token"):
-        res["note"] = "no developer token set; fine if your Cloud project holds the access level"
+        res["note"] = ("access level comes from the Google Cloud project that owns the OAuth "
+                       "client (developer tokens were sunset 2026-09-09)")
     if missing and not cfg.get("access_token"):
         res["next"] = "cli-anything-google-ads auth login --client-secrets client_secret.json"
     out.emit(res)

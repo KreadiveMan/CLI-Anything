@@ -6,7 +6,7 @@ client libraries: plain ``requests`` + OAuth2 refresh-token exchange.
 
 Credentials (environment variables, or a JSON config file — see ``load_config``):
 
-    GOOGLE_ADS_DEVELOPER_TOKEN   optional  developer token (sent when set; see README)
+    GOOGLE_ADS_DEVELOPER_TOKEN   legacy    sunset 2026-09-09; ignored by the API
     GOOGLE_ADS_CLIENT_ID         required* OAuth2 client id
     GOOGLE_ADS_CLIENT_SECRET     required* OAuth2 client secret
     GOOGLE_ADS_REFRESH_TOKEN     required* OAuth2 refresh token (scope: adwords)
@@ -137,9 +137,9 @@ class GoogleAdsClient:
     @classmethod
     def from_config(cls, cfg: dict | None = None) -> "GoogleAdsClient":
         cfg = cfg if cfg is not None else load_config()
-        # The developer token is optional here: Google is moving API access levels
-        # from developer tokens to the Google Cloud project that owns the OAuth
-        # client. When set it is sent; when not, the API's own error says if needed.
+        # Developer tokens were sunset on 2026-09-09: access levels now belong to the
+        # Google Cloud project that owns the OAuth client, and the header is ignored.
+        # Still sent when configured, for older setups.
         if not cfg.get("access_token"):
             missing = [_ENV_MAP[k] for k in ("client_id", "client_secret", "refresh_token")
                        if not cfg.get(k)]

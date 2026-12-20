@@ -5,9 +5,12 @@
   `https://googleads.googleapis.com/{version}/`. The default version is `v26`, the
   latest major release as of 2026-10. `v19` and older are sunset and return 404.
   Override the version with `GOOGLE_ADS_API_VERSION`.
-- **Auth:** OAuth2 refresh token → access token (`oauth2.googleapis.com/token`). Every
-  request also sends the `developer-token` header and, when access goes through a
-  manager account, `login-customer-id`.
+- **Auth:** "Sign in with Google" (`auth login`: OAuth2 installed-app flow, loopback
+  redirect + PKCE) → refresh token → access token. Requests send `login-customer-id`
+  when access goes through a manager account. Developer tokens were sunset on
+  2026-09-09: the access level (Test / Explorer / Basic / Standard) now belongs to the
+  Cloud project that owns the OAuth client, and the `developer-token` header is
+  optional and ignored. It is still sent when configured.
 - **Read path:** `GoogleAdsService.Search`
   (`POST customers/{id}/googleAds:search`, paging with `nextPageToken`), plus
   `customers:listAccessibleCustomers`.

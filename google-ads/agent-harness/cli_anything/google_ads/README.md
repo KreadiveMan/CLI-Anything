@@ -30,6 +30,8 @@ cli-anything-google-ads --json auth test
 The command needs your own Desktop OAuth client from Google Cloud Console. Set its
 consent screen to **In production**; while it stays in Testing, refresh tokens expire
 after 7 days. On a headless machine, add `--manual`. `auth logout` revokes the token.
+No developer token and no MCC are needed (developer tokens were sunset on 2026-09-09). Enable the
+Google Ads API in your Cloud project and apply for **Explorer** access to reach real accounts.
 See `skills/SKILL.md` for the step-by-step setup.
 
 ## Use

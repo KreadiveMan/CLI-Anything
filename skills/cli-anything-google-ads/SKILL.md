@@ -24,20 +24,23 @@ browser, add `--manual` and paste the redirected URL back. `auth logout` revokes
 token at Google and deletes it locally.
 
 One-time setup of `client_secret.json`, your own OAuth client in Google Cloud Console:
-1. Create a project and enable **Google Ads API**.
+1. Create a project and enable **Google Ads API**, then apply for Explorer access (see below).
 2. OAuth consent screen: user type External, then add your own Gmail as a test user.
 3. Credentials → Create OAuth client ID → **Desktop app** → download the JSON.
 4. Set the consent screen's publishing status to **In production**. While it stays in
    *Testing*, Google expires refresh tokens after 7 days. For personal use the app can
    stay unverified: on the warning screen, click Advanced → continue.
 
-Access level: a new Cloud project starts at Test access, which reaches test accounts
-only. Real accounts need a higher level (Explorer or Basic). If an API error asks for a
-developer token, pass `--developer-token` to `auth login`, or set
-`GOOGLE_ADS_DEVELOPER_TOKEN`. The token is sent only when one is set.
+Access: no developer token and no manager (MCC) account are needed. Google sunset
+developer tokens on 2026-09-09, and the access level now belongs to the Google Cloud
+project that owns your OAuth client. Enabling the API grants **Test** access, which
+reaches test accounts only (15,000 operations/day). For your real accounts, apply for
+**Explorer** in Cloud Console → Google Ads API → Overview → Upgrade access level. Review
+is automated and usually approved; the limit is 2,880 operations/day on production
+accounts. Basic gives 15,000/day and Standard is unlimited.
 
 Environment variables still work and override the file: `GOOGLE_ADS_CLIENT_ID`,
-`GOOGLE_ADS_CLIENT_SECRET`, `GOOGLE_ADS_REFRESH_TOKEN`, `GOOGLE_ADS_DEVELOPER_TOKEN`,
+`GOOGLE_ADS_CLIENT_SECRET`, `GOOGLE_ADS_REFRESH_TOKEN`,
 `GOOGLE_ADS_LOGIN_CUSTOMER_ID` (manager id), `GOOGLE_ADS_CUSTOMER_ID`,
 `GOOGLE_ADS_ACCESS_TOKEN`, `GOOGLE_ADS_API_VERSION` (default v26).
 Check the setup with `cli-anything-google-ads --json auth test`.
@@ -139,4 +142,4 @@ Write tools carry `destructiveHint=true`; read tools carry `readOnlyHint=true`.
 ## Limits
 
 - Campaign creation covers **Search** only. Use `mutate` for PMax, Shopping and others.
-- The API needs an approved developer token. Test-account tokens work only on test accounts.
+- Explorer access caps production use at 2,880 operations/day. Heavy automation needs Basic.
