@@ -20,7 +20,20 @@ cli-anything-google-ads auth login --client-secrets client_secret.json
 offline access) and catches the redirect on `127.0.0.1`. It saves the refresh token to
 `~/.config/cli-anything/google-ads.json` with mode 0600, lists the accounts you can
 reach, and sets the default account if there is only one. On a machine without a
-browser, add `--manual` and paste the redirected URL back. `auth logout` revokes the
+browser, add `--manual` and paste the redirected URL back.
+
+**Agents and cloud sessions** (the CLI runs on a remote box, the browser on the user's
+device) use the two-step flow:
+
+```bash
+cli-anything-google-ads --json auth login --client-secrets client_secret.json --start
+#   → give the user sign_in_url. They approve, and their browser ends on a
+#     http://127.0.0.1:8765/?state=…&code=… page that does not load. They send you that address.
+cli-anything-google-ads --json auth login --finish "<that address>"
+```
+
+The PKCE verifier waits in `<config>.pending` (0600) between the two steps. The code
+expires after a few minutes, so finish promptly. `auth logout` revokes the
 token at Google and deletes it locally.
 
 One-time setup of `client_secret.json`, your own OAuth client in Google Cloud Console:
@@ -60,7 +73,7 @@ Check the setup with `cli-anything-google-ads --json auth test`.
 
 | Group | Commands |
 |---|---|
-| `auth` | `login [--client-secrets F] [--manual]`, `logout`, `status`, `test`, `configure` |
+| `auth` | `login [--client-secrets F] [--manual \| --start / --finish URL]`, `logout`, `status`, `test`, `configure` |
 | `account` | `list [--details]`, `info`, `children` (MCC) |
 | `report KIND` | `campaigns`, `ad-groups`, `keywords`, `search-terms`, `ads`, `daily` |
 | `gaql "SELECT …"` | any read-only GAQL query (`--raw` for nested rows) |

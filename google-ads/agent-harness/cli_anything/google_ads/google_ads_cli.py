@@ -88,6 +88,41 @@ def _read_file_config(path: str | None) -> dict:
         return {}
 
 
+def _pending_path(config_path: str | None) -> str:
+    from cli_anything.google_ads.core.client import DEFAULT_CONFIG_PATH
+    p = config_path or os.environ.get("GOOGLE_ADS_CONFIG") or str(DEFAULT_CONFIG_PATH)
+    return str(p) + ".pending"
+
+
+def _save_login(ctx, cfg, client_id, client_secret, tok, developer_token):
+    # Persist only what was in the file plus the new login — never env-var values.
+    stored = _read_file_config(ctx.config_path)
+    stored.pop("access_token", None)
+    stored.update(client_id=client_id, client_secret=client_secret,
+                  refresh_token=tok["refresh_token"])
+    if developer_token:
+        stored["developer_token"] = developer_token
+    result: dict = {"ok": True, "signed_in": True}
+
+    # Prove the login works and pick a default account when there is only one.
+    try:
+        client = GoogleAdsClient.from_config({**cfg, **stored, "access_token": None})
+        ids = client.list_accessible_customers()
+        result["accessible_customers"] = ids
+        if len(ids) == 1 and not stored.get("customer_id"):
+            stored["customer_id"] = ids[0]
+            result["default_customer_id"] = ids[0]
+        elif len(ids) > 1:
+            result["next"] = "pick one: cli-anything-google-ads -c <id> account info"
+    except (GoogleAdsError, GoogleAdsAuthError) as e:
+        result["warning"] = (f"signed in, but the API call failed: {e}. Check the Cloud "
+                             "project's Google Ads API access level: Test only reaches test "
+                             "accounts; apply for Explorer in Cloud Console → Google Ads API "
+                             "→ Overview.")
+    result["saved"] = str(save_config(stored, ctx.config_path))
+    out.emit(result)
+
+
 def _cid(ctx: Ctx, local: str | None) -> str | None:
     return local or ctx.customer_id
 
@@ -160,15 +195,40 @@ def auth_configure(ctx, developer_token, client_id, client_secret, refresh_token
               help="Legacy: sunset 2026-09-09, ignored by the API.")
 @click.option("--login-hint", default=None, help="Pre-select this Google account e-mail.")
 @click.option("--manual", is_flag=True, help="Headless: print URL, paste the redirect back.")
+@click.option("--start", "start_remote", is_flag=True,
+              help="Remote step 1: print the sign-in URL and exit (for cloud/agent sessions).")
+@click.option("--finish", "finish_url", default=None, metavar="URL",
+              help="Remote step 2: the 127.0.0.1 URL the browser ended on.")
 @click.option("--port", type=int, default=0, help="Loopback port (0 = any free port).")
 @pass_ctx
 @handle_errors
 def auth_login(ctx, client_secrets, client_id, client_secret, developer_token, login_hint,
-               manual, port):
-    """Sign in with your Google account (browser) and save the refresh token."""
+               manual, start_remote, finish_url, port):
+    """Sign in with your Google account (browser) and save the refresh token.
+
+    \b
+    Local machine:   auth login --client-secrets client_secret.json
+    Remote / cloud:  auth login --client-secrets client_secret.json --start
+                     (open the URL on any device, approve, copy the 127.0.0.1 URL)
+                     auth login --finish "http://127.0.0.1:8765/?state=...&code=..."
+    """
     from cli_anything.google_ads.core import oauth
 
     cfg = load_config(ctx.config_path)
+    pending_path = _pending_path(ctx.config_path)
+    if finish_url:
+        try:
+            with open(pending_path, encoding="utf-8") as fh:
+                pending = json.load(fh)
+        except FileNotFoundError:
+            raise ValueError("no sign-in in progress: run auth login --start first") from None
+        try:
+            tok = oauth.finish_remote(pending, finish_url)
+        except oauth.OAuthError as e:
+            raise ValueError(f"sign-in failed: {e}") from e
+        os.remove(pending_path)
+        return _save_login(ctx, cfg, pending["client_id"], pending["client_secret"],
+                           tok, developer_token or cfg.get("developer_token"))
     if client_secrets:
         client_id, client_secret = oauth.load_client_secrets(client_secrets)
     client_id = client_id or cfg.get("client_id")
@@ -178,6 +238,16 @@ def auth_login(ctx, client_secrets, client_id, client_secret, developer_token, l
                          "(Google Cloud → APIs & Services → Credentials → Desktop app)")
     developer_token = developer_token or cfg.get("developer_token")
 
+    if start_remote:
+        url, pending = oauth.start_remote(client_id, client_secret, login_hint,
+                                          port or oauth.DEFAULT_REMOTE_PORT)
+        save_config(pending, pending_path)
+        out.emit({"ok": True, "step": "1 of 2", "sign_in_url": url,
+                  "then": "Open sign_in_url on any device and approve. The browser ends on a "
+                          "127.0.0.1 page that does not load; copy that full address and run: "
+                          "auth login --finish \"<address>\""})
+        return
+
     say = (lambda m: click.echo(m, err=True))
     try:
         tok = oauth.login(client_id, client_secret, port=port, manual=manual,
@@ -186,32 +256,7 @@ def auth_login(ctx, client_secrets, client_id, client_secret, developer_token, l
     except oauth.OAuthError as e:
         raise ValueError(f"sign-in failed: {e}") from e
 
-    # Persist only what was in the file plus the new login — never env-var values.
-    stored = _read_file_config(ctx.config_path)
-    stored.pop("access_token", None)
-    stored.update(client_id=client_id, client_secret=client_secret,
-                  refresh_token=tok["refresh_token"])
-    if developer_token:
-        stored["developer_token"] = developer_token
-    result: dict = {"ok": True, "signed_in": True}
-
-    # Prove the login works and pick a default account when there is only one.
-    try:
-        client = GoogleAdsClient.from_config({**cfg, **stored, "access_token": None})
-        ids = client.list_accessible_customers()
-        result["accessible_customers"] = ids
-        if len(ids) == 1 and not stored.get("customer_id"):
-            stored["customer_id"] = ids[0]
-            result["default_customer_id"] = ids[0]
-        elif len(ids) > 1:
-            result["next"] = "pick one: cli-anything-google-ads -c <id> account info"
-    except (GoogleAdsError, GoogleAdsAuthError) as e:
-        result["warning"] = (f"signed in, but the API call failed: {e}. Check the Cloud "
-                             "project's Google Ads API access level: Test only reaches test "
-                             "accounts; apply for Explorer in Cloud Console → Google Ads API "
-                             "→ Overview.")
-    result["saved"] = str(save_config(stored, ctx.config_path))
-    out.emit(result)
+    _save_login(ctx, cfg, client_id, client_secret, tok, developer_token)
 
 
 @auth.command("logout")

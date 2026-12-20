@@ -189,3 +189,27 @@ def login(client_id: str, client_secret: str, *, port: int = 0, manual: bool = F
         httpd.server_close()
     code = parse_callback(box["query"], state)
     return exchange_code(client_id, client_secret, code, verifier, redirect_uri)
+
+
+# ── two-step flow for remote / agent-driven machines ──────────────────
+# The browser runs on the user's own device, the CLI on a remote box. Step 1
+# prints the consent URL and keeps the PKCE verifier + state in a 0600 file;
+# step 2 takes the URL the browser ended on and finishes the exchange.
+DEFAULT_REMOTE_PORT = 8765
+
+
+def start_remote(client_id: str, client_secret: str, login_hint: str | None = None,
+                 port: int = DEFAULT_REMOTE_PORT) -> tuple[str, dict]:
+    verifier, challenge = pkce_pair()
+    state = secrets.token_urlsafe(24)
+    redirect_uri = f"http://127.0.0.1:{port}/"
+    url = build_auth_url(client_id, redirect_uri, state, challenge, login_hint)
+    pending = {"client_id": client_id, "client_secret": client_secret,
+               "verifier": verifier, "state": state, "redirect_uri": redirect_uri}
+    return url, pending
+
+
+def finish_remote(pending: dict, redirected_url: str) -> dict:
+    code = parse_callback(redirected_url.strip(), pending["state"])
+    return exchange_code(pending["client_id"], pending["client_secret"], code,
+                         pending["verifier"], pending["redirect_uri"])

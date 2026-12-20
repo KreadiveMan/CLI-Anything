@@ -376,6 +376,45 @@ class TestSignIn:
         assert out.returncode == 0, out.stderr
         assert "refresh_token" not in json.loads(cfg_path.read_text())
 
+    def test_remote_two_step_login(self, fake, tmp_path):
+        """Cloud session: CLI prints URL, user's own browser approves, URL pasted back."""
+        import urllib.request
+        env = self._env(fake, tmp_path)
+        secrets = tmp_path / "cs.json"
+        secrets.write_text(json.dumps({"installed": {"client_id": "c", "client_secret": "s"}}))
+        r1 = subprocess.run(self.CLI + ["--json", "auth", "login", "--client-secrets",
+                                        str(secrets), "--start"],
+                            capture_output=True, text=True, env=env, timeout=30)
+        assert r1.returncode == 0, r1.stderr
+        url = json.loads(r1.stdout)["sign_in_url"]
+        assert "redirect_uri=http%3A%2F%2F127.0.0.1%3A8765%2F" in url
+        pending = tmp_path / "cfg.json.pending"
+        assert oct(pending.stat().st_mode & 0o777) == "0o600"
+
+        # The "user's browser": follow consent, capture where it lands (not loadable).
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *a, **k):
+                return None
+        opener = urllib.request.build_opener(NoRedirect)
+        try:
+            opener.open(url.replace(env["GOOGLE_ADS_AUTH_URL"], fake.url + "/authorize"))
+            raise AssertionError("expected a redirect")
+        except urllib.error.HTTPError as e:
+            landed = e.headers["Location"]
+        assert landed.startswith("http://127.0.0.1:8765/?state=")
+
+        r2 = subprocess.run(self.CLI + ["--json", "auth", "login", "--finish", landed,
+                                        "--developer-token", "test-dev"],
+                            capture_output=True, text=True, env=env, timeout=30)
+        assert r2.returncode == 0, r2.stderr
+        assert json.loads(r2.stdout)["default_customer_id"] == CID
+        assert not pending.exists()
+        assert json.loads((tmp_path / "cfg.json").read_text())["refresh_token"] == "1//refresh-xyz"
+
+        r3 = subprocess.run(self.CLI + ["--json", "auth", "login", "--finish", landed],
+                            capture_output=True, text=True, env=env, timeout=30)
+        assert r3.returncode == 1 and "--start" in r3.stderr
+
     def test_login_needs_client(self, fake, tmp_path):
         r = subprocess.run(self.CLI + ["--json", "auth", "login"], capture_output=True,
                            text=True, env=self._env(fake, tmp_path), timeout=30,
