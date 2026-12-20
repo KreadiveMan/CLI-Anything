@@ -120,3 +120,17 @@ cli_anything/google_ads/tests/test_full_e2e.py::TestLiveAPI::test_validate_only_
 - E2E tests drive the installed CLI, the MCP stdio server and the `auth login` browser flow against local servers that speak the Google Ads REST and OAuth wire formats.
 - The real endpoint was probed without credentials: `v26` answers 401 UNAUTHENTICATED, so the version exists; `v19` answers 404 because it is sunset.
 - `TestLiveAPI` needs a real signed-in account and `GOOGLE_ADS_LIVE=1`. It did not run here.
+
+### Live API run (2026-12-20)
+The two-step remote sign-in (`auth login --start` / `--finish`) was run against the
+real Google OAuth server with a Cloud project at Explorer access and no developer token.
+Then `GOOGLE_ADS_LIVE=1 pytest -k Live` ran against a real production account:
+
+```
+test_full_e2e.py::TestLiveAPI::test_auth PASSED
+test_full_e2e.py::TestLiveAPI::test_account_and_report PASSED
+test_full_e2e.py::TestLiveAPI::test_validate_only_pause PASSED
+3 passed
+```
+Confirmed live: listAccessibleCustomers, GAQL search on the v26 REST API,
+validate-only mutate, no `developer-token` header needed after the 2026-09-09 sunset.
