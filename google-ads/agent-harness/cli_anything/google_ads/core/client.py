@@ -6,7 +6,7 @@ client libraries: plain ``requests`` + OAuth2 refresh-token exchange.
 
 Credentials (environment variables, or a JSON config file — see ``load_config``):
 
-    GOOGLE_ADS_DEVELOPER_TOKEN   required  developer token from the API Center
+    GOOGLE_ADS_DEVELOPER_TOKEN   optional  developer token (sent when set; see README)
     GOOGLE_ADS_CLIENT_ID         required* OAuth2 client id
     GOOGLE_ADS_CLIENT_SECRET     required* OAuth2 client secret
     GOOGLE_ADS_REFRESH_TOKEN     required* OAuth2 refresh token (scope: adwords)
@@ -121,7 +121,7 @@ def redact_config(cfg: dict) -> dict:
 
 @dataclass
 class GoogleAdsClient:
-    developer_token: str
+    developer_token: str | None = None
     client_id: str | None = None
     client_secret: str | None = None
     refresh_token: str | None = None
@@ -137,10 +137,9 @@ class GoogleAdsClient:
     @classmethod
     def from_config(cls, cfg: dict | None = None) -> "GoogleAdsClient":
         cfg = cfg if cfg is not None else load_config()
-        if not cfg.get("developer_token"):
-            raise GoogleAdsAuthError(
-                "GOOGLE_ADS_DEVELOPER_TOKEN is not set. Get one in Google Ads → "
-                "Tools → API Center, then: export GOOGLE_ADS_DEVELOPER_TOKEN=...")
+        # The developer token is optional here: Google is moving API access levels
+        # from developer tokens to the Google Cloud project that owns the OAuth
+        # client. When set it is sent; when not, the API's own error says if needed.
         if not cfg.get("access_token"):
             missing = [_ENV_MAP[k] for k in ("client_id", "client_secret", "refresh_token")
                        if not cfg.get(k)]
@@ -151,7 +150,7 @@ class GoogleAdsClient:
         login = cfg.get("login_customer_id")
         cust = cfg.get("customer_id")
         return cls(
-            developer_token=cfg["developer_token"],
+            developer_token=cfg.get("developer_token"),
             client_id=cfg.get("client_id"),
             client_secret=cfg.get("client_secret"),
             refresh_token=cfg.get("refresh_token"),
@@ -171,7 +170,7 @@ class GoogleAdsClient:
             raise GoogleAdsAuthError("no refresh token or access token available")
         if self.access_token and time.time() < self._token_expiry - 60:
             return self.access_token
-        resp = self.session.post(TOKEN_URL, data={
+        resp = self.session.post(os.environ.get("GOOGLE_ADS_TOKEN_URL", TOKEN_URL), data={
             "grant_type": "refresh_token",
             "client_id": self.client_id,
             "client_secret": self.client_secret,
@@ -188,10 +187,11 @@ class GoogleAdsClient:
     def _headers(self, login_customer_id: str | None = None) -> dict:
         h = {
             "Authorization": f"Bearer {self._ensure_token()}",
-            "developer-token": self.developer_token,
             "Content-Type": "application/json",
             "User-Agent": "cli-anything-google-ads/0.1.0",
         }
+        if self.developer_token:
+            h["developer-token"] = self.developer_token
         login = login_customer_id or self.login_customer_id
         if login:
             h["login-customer-id"] = normalize_customer_id(login)

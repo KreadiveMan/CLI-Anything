@@ -65,6 +65,7 @@ SEARCH_TERM_ROWS = [
 class FakeAds:
     def __init__(self):
         self.requests: list[dict] = []
+        self.oauth: dict = {}
         handler = self._handler()
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
@@ -86,10 +87,21 @@ class FakeAds:
                 self.wfile.write(data)
 
             def _auth_ok(self):
-                return (self.headers.get("Authorization") == "Bearer test-token"
+                return (self.headers.get("Authorization") in ("Bearer test-token",
+                                                              "Bearer from-refresh")
                         and self.headers.get("developer-token") == "test-dev")
 
             def do_GET(self):
+                if self.path.startswith("/authorize?"):
+                    from urllib.parse import parse_qs, urlparse
+                    p = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+                    fake.oauth["challenge"] = p["code_challenge"]
+                    fake.oauth["auth_params"] = p
+                    self.send_response(302)
+                    self.send_header("Location",
+                                     f"{p['redirect_uri']}?state={p['state']}&code=auth-code-1")
+                    self.end_headers()
+                    return
                 fake.requests.append({"method": "GET", "path": self.path,
                                       "headers": dict(self.headers)})
                 if not self._auth_ok():
@@ -100,7 +112,27 @@ class FakeAds:
 
             def do_POST(self):
                 n = int(self.headers.get("Content-Length", 0))
-                body = json.loads(self.rfile.read(n) or b"{}")
+                raw = self.rfile.read(n) or b"{}"
+                if self.path in ("/token", "/revoke"):
+                    import base64
+                    import hashlib
+                    from urllib.parse import parse_qs
+                    form = {k: v[0] for k, v in parse_qs(raw.decode()).items()}
+                    fake.oauth.setdefault("token_calls", []).append(form)
+                    if self.path == "/revoke":
+                        return self._send(200, {})
+                    if form["grant_type"] == "refresh_token":
+                        return self._send(200, {"access_token": "from-refresh",
+                                                "expires_in": 3600})
+                    chal = base64.urlsafe_b64encode(hashlib.sha256(
+                        form["code_verifier"].encode()).digest()).rstrip(b"=").decode()
+                    if form["code"] != "auth-code-1" or chal != fake.oauth.get("challenge"):
+                        return self._send(400, {"error": "invalid_grant"})
+                    return self._send(200, {
+                        "access_token": "from-login", "refresh_token": "1//refresh-xyz",
+                        "expires_in": 3599,
+                        "scope": "https://www.googleapis.com/auth/adwords"})
+                body = json.loads(raw)
                 fake.requests.append({"method": "POST", "path": self.path, "body": body,
                                       "headers": dict(self.headers)})
                 if not self._auth_ok():
@@ -286,7 +318,69 @@ class TestCLISubprocess:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GOOGLE_ADS_")}
         env["GOOGLE_ADS_CONFIG"] = str(tmp_path / "none.json")
         r = self.run(["--json", "account", "list"], env, check=False)
-        assert r.returncode == 1 and "DEVELOPER_TOKEN" in r.stderr
+        assert r.returncode == 1 and "REFRESH_TOKEN" in r.stderr
+
+
+# ── Sign in with Google (auth login) ───────────────────────────────────
+FAKE_BROWSER = """import sys, urllib.request
+urllib.request.urlopen(sys.argv[1].replace('{auth}', '{fake}/authorize'), timeout=10).read()
+"""
+
+
+class TestSignIn:
+    CLI = _resolve_cli("cli-anything-google-ads")
+
+    def _env(self, fake, tmp_path):
+        env = _env(fake, tmp_path)
+        for k in ("GOOGLE_ADS_ACCESS_TOKEN", "GOOGLE_ADS_DEVELOPER_TOKEN"):
+            env.pop(k)
+        env["GOOGLE_ADS_AUTH_URL"] = "https://accounts.example/auth"
+        env["GOOGLE_ADS_TOKEN_URL"] = fake.url + "/token"
+        browser = tmp_path / "browser.py"
+        browser.write_text(FAKE_BROWSER.replace("{auth}", env["GOOGLE_ADS_AUTH_URL"])
+                           .replace("{fake}", fake.url))
+        env["BROWSER"] = f"{sys.executable} {browser} %s"
+        env["GOOGLE_ADS_CONFIG"] = str(tmp_path / "cfg.json")
+        env.pop("GOOGLE_ADS_CUSTOMER_ID")
+        return env
+
+    def test_login_then_use_then_logout(self, fake, tmp_path):
+        env = self._env(fake, tmp_path)
+        secrets = tmp_path / "client_secret.json"
+        secrets.write_text(json.dumps({"installed": {
+            "client_id": "my-client.apps.googleusercontent.com", "client_secret": "shh"}}))
+        r = subprocess.run(self.CLI + ["--json", "auth", "login", "--client-secrets",
+                                       str(secrets), "--developer-token", "test-dev"],
+                           capture_output=True, text=True, env=env, timeout=60)
+        assert r.returncode == 0, r.stderr
+        res = json.loads(r.stdout)
+        assert res["signed_in"] and res["default_customer_id"] == CID
+        p = fake.oauth["auth_params"]
+        assert p["access_type"] == "offline" and p["redirect_uri"].startswith("http://127.0.0.1:")
+        assert p["client_id"] == "my-client.apps.googleusercontent.com"
+
+        cfg_path = tmp_path / "cfg.json"
+        cfg = json.loads(cfg_path.read_text())
+        assert cfg["refresh_token"] == "1//refresh-xyz" and cfg["customer_id"] == CID
+        assert "access_token" not in cfg and "endpoint" not in cfg  # env values not persisted
+        assert oct(cfg_path.stat().st_mode & 0o777) == "0o600"
+
+        # The saved login now drives normal commands (refresh-token → access token).
+        info = subprocess.run(self.CLI + ["--json", "account", "info"], capture_output=True,
+                              text=True, env=env, timeout=60)
+        assert info.returncode == 0, info.stderr
+        assert json.loads(info.stdout)["currency"] == "EGP"
+
+        out = subprocess.run(self.CLI + ["--json", "auth", "logout"], capture_output=True,
+                             text=True, env=env, timeout=60)
+        assert out.returncode == 0, out.stderr
+        assert "refresh_token" not in json.loads(cfg_path.read_text())
+
+    def test_login_needs_client(self, fake, tmp_path):
+        r = subprocess.run(self.CLI + ["--json", "auth", "login"], capture_output=True,
+                           text=True, env=self._env(fake, tmp_path), timeout=30,
+                           stdin=subprocess.DEVNULL)
+        assert r.returncode == 1 and "Desktop" in r.stderr
 
 
 # ── MCP stdio server ───────────────────────────────────────────────────

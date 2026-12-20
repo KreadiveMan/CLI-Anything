@@ -1519,7 +1519,7 @@
       "display_name": "Google Ads",
       "version": "0.1.0",
       "description": "Google Ads API (REST v26) — read reports (campaigns, keywords, search terms, ads, GAQL) with profit-first metrics, and make guarded writes (status, budgets, bids, campaigns, keywords, negatives, RSAs) — validate-only unless --apply. Ships an MCP server.",
-      "requires": "GOOGLE_ADS_DEVELOPER_TOKEN + OAuth2 (client id/secret, refresh token)",
+      "requires": "Google account sign-in (auth login) with your own OAuth Desktop client; developer token if your access level needs one",
       "homepage": "https://developers.google.com/google-ads/api/docs/start",
       "source_url": null,
       "install_cmd": "pip install 'git+https://github.com/HKUDS/CLI-Anything.git#subdirectory=google-ads/agent-harness'",

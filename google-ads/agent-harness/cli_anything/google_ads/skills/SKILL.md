@@ -7,23 +7,39 @@ description: "Read and write Google Ads accounts through the Google Ads API (RES
 
 An agent-native CLI and MCP server for the **Google Ads API** (REST, default `v26`).
 It calls the real API, `https://googleads.googleapis.com`, with no Google client
-library: OAuth2 refresh token plus a developer token.
+library: you sign in with your Google account once (OAuth2) and it keeps the refresh token.
 
-## Prerequisites
+## Prerequisites: sign in with Google
 
 ```bash
 pip install "cli-anything-google-ads[mcp]"   # or: cd google-ads/agent-harness && pip install -e ".[mcp]"
-
-export GOOGLE_ADS_DEVELOPER_TOKEN=...        # Google Ads → Tools → API Center
-export GOOGLE_ADS_CLIENT_ID=...              # OAuth client (Desktop app) in Google Cloud
-export GOOGLE_ADS_CLIENT_SECRET=...
-export GOOGLE_ADS_REFRESH_TOKEN=...          # scope https://www.googleapis.com/auth/adwords
-export GOOGLE_ADS_LOGIN_CUSTOMER_ID=...      # manager (MCC) id, if you access through one
-export GOOGLE_ADS_CUSTOMER_ID=123-456-7890   # default account to operate on
-# optional: GOOGLE_ADS_ACCESS_TOKEN (skip refresh), GOOGLE_ADS_API_VERSION (default v26)
+cli-anything-google-ads auth login --client-secrets client_secret.json
 ```
 
-Or save them once in a 0600 config file: `cli-anything-google-ads auth configure`.
+`auth login` opens the browser to Google's consent screen (scope `adwords`, PKCE,
+offline access) and catches the redirect on `127.0.0.1`. It saves the refresh token to
+`~/.config/cli-anything/google-ads.json` with mode 0600, lists the accounts you can
+reach, and sets the default account if there is only one. On a machine without a
+browser, add `--manual` and paste the redirected URL back. `auth logout` revokes the
+token at Google and deletes it locally.
+
+One-time setup of `client_secret.json`, your own OAuth client in Google Cloud Console:
+1. Create a project and enable **Google Ads API**.
+2. OAuth consent screen: user type External, then add your own Gmail as a test user.
+3. Credentials → Create OAuth client ID → **Desktop app** → download the JSON.
+4. Set the consent screen's publishing status to **In production**. While it stays in
+   *Testing*, Google expires refresh tokens after 7 days. For personal use the app can
+   stay unverified: on the warning screen, click Advanced → continue.
+
+Access level: a new Cloud project starts at Test access, which reaches test accounts
+only. Real accounts need a higher level (Explorer or Basic). If an API error asks for a
+developer token, pass `--developer-token` to `auth login`, or set
+`GOOGLE_ADS_DEVELOPER_TOKEN`. The token is sent only when one is set.
+
+Environment variables still work and override the file: `GOOGLE_ADS_CLIENT_ID`,
+`GOOGLE_ADS_CLIENT_SECRET`, `GOOGLE_ADS_REFRESH_TOKEN`, `GOOGLE_ADS_DEVELOPER_TOKEN`,
+`GOOGLE_ADS_LOGIN_CUSTOMER_ID` (manager id), `GOOGLE_ADS_CUSTOMER_ID`,
+`GOOGLE_ADS_ACCESS_TOKEN`, `GOOGLE_ADS_API_VERSION` (default v26).
 Check the setup with `cli-anything-google-ads --json auth test`.
 
 ## Safety model (read this first)
@@ -41,7 +57,7 @@ Check the setup with `cli-anything-google-ads --json auth test`.
 
 | Group | Commands |
 |---|---|
-| `auth` | `configure`, `status`, `test` |
+| `auth` | `login [--client-secrets F] [--manual]`, `logout`, `status`, `test`, `configure` |
 | `account` | `list [--details]`, `info`, `children` (MCC) |
 | `report KIND` | `campaigns`, `ad-groups`, `keywords`, `search-terms`, `ads`, `daily` |
 | `gaql "SELECT …"` | any read-only GAQL query (`--raw` for nested rows) |

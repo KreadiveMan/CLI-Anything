@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import shlex
 import sys
 
@@ -77,6 +78,16 @@ def margin_option(fn):
                         help="Gross margin fraction (0.35) → adds break-even ROAS + profit.")(fn)
 
 
+def _read_file_config(path: str | None) -> dict:
+    from cli_anything.google_ads.core.client import DEFAULT_CONFIG_PATH
+    p = path or os.environ.get("GOOGLE_ADS_CONFIG") or DEFAULT_CONFIG_PATH
+    try:
+        with open(p, encoding="utf-8") as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return {}
+
+
 def _cid(ctx: Ctx, local: str | None) -> str | None:
     return local or ctx.customer_id
 
@@ -115,7 +126,8 @@ def auth():
 
 
 @auth.command("configure")
-@click.option("--developer-token", prompt=True, hide_input=True)
+@click.option("--developer-token", default="", prompt="Developer token (blank if none)",
+              hide_input=True)
 @click.option("--client-id", prompt=True)
 @click.option("--client-secret", prompt=True, hide_input=True)
 @click.option("--refresh-token", prompt=True, hide_input=True)
@@ -127,15 +139,103 @@ def auth():
 def auth_configure(ctx, developer_token, client_id, client_secret, refresh_token,
                    login_customer_id, default_customer_id, api_version):
     """Save credentials to a 0600 JSON config file."""
-    cfg = {"developer_token": developer_token, "client_id": client_id,
-           "client_secret": client_secret, "refresh_token": refresh_token,
-           "api_version": api_version}
+    cfg = {"client_id": client_id, "client_secret": client_secret,
+           "refresh_token": refresh_token, "api_version": api_version}
+    if developer_token:
+        cfg["developer_token"] = developer_token
     if login_customer_id:
         cfg["login_customer_id"] = svc.ops.normalize_customer_id(login_customer_id)
     if default_customer_id:
         cfg["customer_id"] = svc.ops.normalize_customer_id(default_customer_id)
     path = save_config(cfg, ctx.config_path)
     out.emit({"ok": True, "saved": str(path), "config": redact_config(cfg)})
+
+
+@auth.command("login")
+@click.option("--client-secrets", type=click.Path(exists=True, dir_okay=False),
+              help="client_secret_*.json downloaded for your Desktop OAuth client.")
+@click.option("--client-id", default=None, help="Instead of --client-secrets.")
+@click.option("--client-secret", default=None, help="Instead of --client-secrets.")
+@click.option("--developer-token", default=None,
+              help="Saved with the login (asked for if none is configured).")
+@click.option("--login-hint", default=None, help="Pre-select this Google account e-mail.")
+@click.option("--manual", is_flag=True, help="Headless: print URL, paste the redirect back.")
+@click.option("--port", type=int, default=0, help="Loopback port (0 = any free port).")
+@pass_ctx
+@handle_errors
+def auth_login(ctx, client_secrets, client_id, client_secret, developer_token, login_hint,
+               manual, port):
+    """Sign in with your Google account (browser) and save the refresh token."""
+    from cli_anything.google_ads.core import oauth
+
+    cfg = load_config(ctx.config_path)
+    if client_secrets:
+        client_id, client_secret = oauth.load_client_secrets(client_secrets)
+    client_id = client_id or cfg.get("client_id")
+    client_secret = client_secret or cfg.get("client_secret")
+    if not (client_id and client_secret):
+        raise ValueError("need an OAuth Desktop client: --client-secrets client_secret.json "
+                         "(Google Cloud → APIs & Services → Credentials → Desktop app)")
+    developer_token = developer_token or cfg.get("developer_token")
+    if not developer_token and sys.stdin.isatty():
+        developer_token = click.prompt("Developer token if you have one (Enter to skip)", default="", hide_input=True,
+                                       show_default=False) or None
+
+    say = (lambda m: click.echo(m, err=True))
+    try:
+        tok = oauth.login(client_id, client_secret, port=port, manual=manual,
+                          login_hint=login_hint, notify=say,
+                          prompt=lambda p: click.prompt(p, err=True))
+    except oauth.OAuthError as e:
+        raise ValueError(f"sign-in failed: {e}") from e
+
+    # Persist only what was in the file plus the new login — never env-var values.
+    stored = _read_file_config(ctx.config_path)
+    stored.pop("access_token", None)
+    stored.update(client_id=client_id, client_secret=client_secret,
+                  refresh_token=tok["refresh_token"])
+    if developer_token:
+        stored["developer_token"] = developer_token
+    result: dict = {"ok": True, "signed_in": True}
+
+    # Prove the login works and pick a default account when there is only one.
+    try:
+        client = GoogleAdsClient.from_config({**cfg, **stored, "access_token": None})
+        ids = client.list_accessible_customers()
+        result["accessible_customers"] = ids
+        if len(ids) == 1 and not stored.get("customer_id"):
+            stored["customer_id"] = ids[0]
+            result["default_customer_id"] = ids[0]
+        elif len(ids) > 1:
+            result["next"] = "pick one: cli-anything-google-ads -c <id> account info"
+    except (GoogleAdsError, GoogleAdsAuthError) as e:
+        result["warning"] = (f"signed in, but the API call failed: {e}. Check the access "
+                             "level (Test access only reaches test accounts) and, if the "
+                             "error asks for one, add --developer-token.")
+    result["saved"] = str(save_config(stored, ctx.config_path))
+    out.emit(result)
+
+
+@auth.command("logout")
+@click.option("--keep-client", is_flag=True, help="Keep client id/secret and developer token.")
+@pass_ctx
+@handle_errors
+def auth_logout(ctx, keep_client):
+    """Revoke the refresh token at Google and remove it locally."""
+    from cli_anything.google_ads.core import oauth
+
+    stored = _read_file_config(ctx.config_path)
+    token = stored.get("refresh_token")
+    revoked = oauth.revoke(token) if token else False
+    drop = {"refresh_token", "access_token"}
+    if not keep_client:
+        drop |= {"client_id", "client_secret", "developer_token"}
+    stored = {k: v for k, v in stored.items() if k not in drop}
+    save_config(stored, ctx.config_path)
+    res = {"ok": True, "revoked_at_google": revoked, "removed": sorted(drop)}
+    if any(k.startswith("GOOGLE_ADS_") and k != "GOOGLE_ADS_CONFIG" for k in os.environ):
+        res["note"] = "GOOGLE_ADS_* environment variables are still set and still apply"
+    out.emit(res)
 
 
 @auth.command("status")
@@ -146,10 +246,15 @@ def auth_status(ctx):
     cfg = load_config(ctx.config_path)
     if ctx.customer_id:
         cfg["customer_id"] = ctx.customer_id
-    missing = [k for k in ("developer_token",) if not cfg.get(k)]
+    missing = []
     if not cfg.get("access_token"):
         missing += [k for k in ("client_id", "client_secret", "refresh_token") if not cfg.get(k)]
-    out.emit({"ready": not missing, "missing": missing, "config": redact_config(cfg)})
+    res = {"ready": not missing, "missing": missing, "config": redact_config(cfg)}
+    if not missing and not cfg.get("developer_token"):
+        res["note"] = "no developer token set; fine if your Cloud project holds the access level"
+    if missing and not cfg.get("access_token"):
+        res["next"] = "cli-anything-google-ads auth login --client-secrets client_secret.json"
+    out.emit(res)
 
 
 @auth.command("test")

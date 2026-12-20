@@ -59,10 +59,12 @@ class TestConfig:
         r = redact_config({"refresh_token": "1//abcdefghijkl", "customer_id": CID})
         assert "abcdefgh" not in r["refresh_token"] and r["customer_id"] == CID
 
-    def test_missing_dev_token(self, monkeypatch):
-        monkeypatch.delenv("GOOGLE_ADS_DEVELOPER_TOKEN", raising=False)
-        with pytest.raises(GoogleAdsAuthError, match="DEVELOPER_TOKEN"):
-            GoogleAdsClient.from_config({"api_version": "v26"})
+    @responses.activate
+    def test_dev_token_optional(self):
+        responses.get(f"{BASE}/customers:listAccessibleCustomers", json={"resourceNames": []})
+        c = GoogleAdsClient.from_config({"access_token": "at"})
+        c.list_accessible_customers()
+        assert "developer-token" not in responses.calls[0].request.headers
 
     def test_missing_oauth(self):
         with pytest.raises(GoogleAdsAuthError, match="REFRESH_TOKEN"):
@@ -353,3 +355,87 @@ class TestMCP:
         t = next(t for t in self._tools() if t.name == "set_campaign_status")
         assert t.annotations.destructive_hint is True
         assert t.input_schema["properties"]["apply"]["default"] is False
+
+
+# ── OAuth sign-in ──────────────────────────────────────────────────────
+class TestOAuth:
+    def test_pkce(self):
+        import base64
+        import hashlib
+        from cli_anything.google_ads.core import oauth
+        v, c = oauth.pkce_pair()
+        assert 43 <= len(v) <= 128
+        assert c == base64.urlsafe_b64encode(hashlib.sha256(v.encode()).digest()).rstrip(b"=").decode()
+
+    def test_auth_url(self):
+        from urllib.parse import parse_qs, urlparse
+        from cli_anything.google_ads.core import oauth
+        u = oauth.build_auth_url("cid", "http://127.0.0.1:5/", "st", "ch", "me@x.com")
+        p = {k: v[0] for k, v in parse_qs(urlparse(u).query).items()}
+        assert p["scope"] == oauth.SCOPE and p["access_type"] == "offline"
+        assert p["prompt"] == "consent" and p["code_challenge_method"] == "S256"
+        assert p["login_hint"] == "me@x.com" and p["redirect_uri"] == "http://127.0.0.1:5/"
+
+    def test_parse_callback(self):
+        from cli_anything.google_ads.core import oauth
+        assert oauth.parse_callback("http://127.0.0.1:5/?state=s&code=abc", "s") == "abc"
+        with pytest.raises(oauth.OAuthError, match="state"):
+            oauth.parse_callback("http://127.0.0.1:5/?state=x&code=abc", "s")
+        with pytest.raises(oauth.OAuthError, match="access_denied"):
+            oauth.parse_callback("?error=access_denied&state=s", "s")
+
+    def test_client_secrets_file(self, tmp_path):
+        from cli_anything.google_ads.core import oauth
+        f = tmp_path / "cs.json"
+        f.write_text(json.dumps({"installed": {"client_id": "a", "client_secret": "b"}}))
+        assert oauth.load_client_secrets(f) == ("a", "b")
+        f.write_text("{}")
+        with pytest.raises(oauth.OAuthError):
+            oauth.load_client_secrets(f)
+
+    @responses.activate
+    def test_exchange_requires_refresh_token(self):
+        from cli_anything.google_ads.core import oauth
+        responses.post(TOKEN_URL, json={"access_token": "a", "scope": oauth.SCOPE})
+        with pytest.raises(oauth.OAuthError, match="refresh_token"):
+            oauth.exchange_code("i", "s", "code", "v", "http://127.0.0.1:1/")
+
+    def test_loopback_login(self):
+        """Full loopback flow: a fake 'browser' hits the redirect URI."""
+        import urllib.request
+        from urllib.parse import parse_qs, urlparse
+        from cli_anything.google_ads.core import oauth
+
+        def browser(url):
+            p = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
+            cb = f"{p['redirect_uri']}?state={p['state']}&code=the-code"
+            import threading
+            threading.Thread(target=lambda: urllib.request.urlopen(cb, timeout=5).read(),
+                             daemon=True).start()
+
+        with responses.RequestsMock() as rm:
+            rm.post(TOKEN_URL, json={"access_token": "a", "refresh_token": "1//r",
+                                     "scope": oauth.SCOPE})
+            tok = oauth.login("i", "s", open_browser=browser, notify=lambda m: None, timeout=10)
+            body = rm.calls[0].request.body
+        assert tok["refresh_token"] == "1//r"
+        assert "code=the-code" in body and "code_verifier=" in body
+
+    def test_manual_login(self):
+        from urllib.parse import parse_qs, urlparse
+        from cli_anything.google_ads.core import oauth
+        seen = {}
+
+        def notify(m):
+            if "accounts.google.com" in m or "auth?" in m:
+                seen["url"] = m.split()[-1] if "\n" not in m.strip() else m.strip().split()[-1]
+
+        def prompt(_):
+            p = {k: v[0] for k, v in parse_qs(urlparse(seen["url"]).query).items()}
+            return f"{p['redirect_uri']}?state={p['state']}&code=c2"
+
+        with responses.RequestsMock() as rm:
+            rm.post(TOKEN_URL, json={"refresh_token": "1//m", "scope": oauth.SCOPE})
+            tok = oauth.login("i", "s", manual=True, notify=notify, prompt=prompt)
+            assert "redirect_uri=http%3A%2F%2F127.0.0.1%3A8765%2F" in rm.calls[0].request.body
+        assert tok["refresh_token"] == "1//m"

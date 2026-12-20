@@ -20,16 +20,17 @@ cd google-ads/agent-harness
 pip install -e ".[mcp]"
 ```
 
-## Configure
+## Sign in
 
 ```bash
-export GOOGLE_ADS_DEVELOPER_TOKEN=... GOOGLE_ADS_CLIENT_ID=... GOOGLE_ADS_CLIENT_SECRET=...
-export GOOGLE_ADS_REFRESH_TOKEN=... GOOGLE_ADS_LOGIN_CUSTOMER_ID=... GOOGLE_ADS_CUSTOMER_ID=...
+cli-anything-google-ads auth login --client-secrets client_secret.json   # opens the browser
 cli-anything-google-ads --json auth test
 ```
 
-The alternative is `cli-anything-google-ads auth configure`, which writes
-`~/.config/cli-anything/google-ads.json` with mode 0600.
+The command needs your own Desktop OAuth client from Google Cloud Console. Set its
+consent screen to **In production**; while it stays in Testing, refresh tokens expire
+after 7 days. On a headless machine, add `--manual`. `auth logout` revokes the token.
+See `skills/SKILL.md` for the step-by-step setup.
 
 ## Use
 
