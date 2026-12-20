@@ -349,3 +349,6 @@ assets/gen_typing_gif.py
 /google-ads/*
 /google-ads/.*
 !/google-ads/agent-harness/
+!/.claude/
+/.claude/*
+!/.claude/skills/
